@@ -77,6 +77,25 @@ I measured the round trip from the app to a microphone on a Thor with Genki Wave
 High Quality also makes some apps queue about 380 ms of extra audio, so those games gain even more.
 [Read the technical write-up](docs/TECHNICAL.md) for the cause, the evidence and a bug report for AYN.
 
+## Update: why the Thor never picks Gaming Mode on its own
+
+*December 31, 2026*
+
+The Odin 2 Portal switches to Gaming Mode on its own when a game asks for low-latency audio. The Thor
+doesn't, and now I know why. AYN's settings app attaches a system-wide equalizer on the Thor, even
+when the equalizer is off. While it's attached, Android refuses every game's request for low-latency
+audio, so Qualcomm's switcher never sees a reason to pick Gaming Mode. The Portal and the Thor Lite
+skip that code.
+
+| Test app asks for low latency | Round trip |
+|---|---|
+| Odin 2 Portal | 118 ms |
+| Thor, AYN's equalizer attached | 423 ms |
+| Thor, equalizer not attached | 106 ms |
+
+This app's fix still works: Gaming Mode cuts the delay for every game. Only AYN can remove the
+equalizer, and I've reported it to them. [See the evidence](docs/TECHNICAL.md#ayns-equalizer-blocks-the-fast-path).
+
 ## Is it safe?
 
 The app requests no permissions; `AndroidManifest.xml` has no `<uses-permission>` lines. It has no

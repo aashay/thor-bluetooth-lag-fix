@@ -15,11 +15,17 @@ High Quality adds about 320 ms in the codec. In many apps it also inflates the a
 about 380 ms. **Gaming Mode** removes both penalties, but the switcher rarely picks it, and AYN ships
 no visible way to change the setting.
 
+**Update, December 31:** the switcher rarely picks Gaming Mode because of AYN's own settings app. It
+attaches a system-wide equalizer that stops Android from giving any app a fast track, even when the
+equalizer is off. The Odin 2 Portal doesn't get this equalizer, so its switcher works. See
+[AYN's equalizer blocks the fast path](#ayns-equalizer-blocks-the-fast-path).
+
 ## Cause
 
 1. **Confirmed.** On Auto-adjust, the switcher picks Gaming Mode only if the focused app's audio
-   track runs on Android's FAST mixer. It never checks whether the app is a game. Emulators,
-   GeForce NOW and GameNative use normal tracks, so they get High Quality.
+   track runs on Android's FAST mixer. It never checks whether the app is a game. On the Thor,
+   emulators, GeForce NOW and GameNative end up on normal tracks, so they get High Quality. Several
+   of them ask for a fast track; AYN's equalizer makes Android refuse it (see below).
 2. **Confirmed.** In High Quality, the Bluetooth stack logs
    `btif_av_get_audio_delay: Updating Aptx Adaptive specific delay: 3200` (320 ms). In Gaming Mode
    it logs `700` (70 ms).
@@ -60,6 +66,83 @@ of 20 detections, with an interquartile range under 0.2 ms.
 
 Listening tests matched: melonDS, Azahar and Hades II sounded in sync with Gaming Mode and late with
 High Quality.
+
+## AYN's equalizer blocks the fast path
+
+*Added December 31, 2026. Same Thor and Genki Waveform earbuds, plus an Odin 2 Portal for comparison.*
+
+### What happens
+
+1. **Confirmed.** AYN's settings app, `com.odin.settings`, creates a system-wide equalizer when it
+   starts. In `com/ro/settings/activity/equalizer/e.java`, a static initializer calls
+   `new Equalizer(-1, 0)`. Session 0 means every app's audio. `SettingsApplication.onCreate` triggers
+   it through `e.f()`.
+2. **Confirmed.** The code runs only when `ro.product.model` is exactly `AYN Thor`. The Thor Lite and
+   the Odin 2 Portal skip it.
+3. **Confirmed.** The equalizer stays attached when it's turned off. AudioFlinger listed it on the
+   Bluetooth output as registered but not enabled. Android logs
+   `Equalizer: WARNING: attaching an Equalizer to global output mix is deprecated!` when it attaches.
+4. **Confirmed.** While it's attached, Android refuses every fast-track request on the Bluetooth
+   output. Apps fall back to normal tracks with bigger buffers, and the aptX switcher never sees a
+   fast track, so Auto-adjust stays in High Quality.
+
+### Evidence
+
+Every row used the same Thor, the same earbuds and Auto-adjust. The test app asked for a fast track
+(`PERFORMANCE_MODE_LOW_LATENCY`).
+
+| Test | Equalizer attached? | Fast track granted? | Round trip |
+|---|---|---|---|
+| Test app, low-latency request | No | Yes, and the switcher picked Gaming Mode | 105.8 ms |
+| Test app, low-latency request | Yes | No (`perf_granted=NONE`) | 423.1 ms |
+| WatermelonDS, New Super Mario Bros. | No | Yes, and the switcher picked Gaming Mode | not measured |
+| WatermelonDS, New Super Mario Bros. | Yes | No | not measured (423 ms reported) |
+
+The 105.8 ms run came first, at 16:22. The dumps I saved from 17:06 on show no equalizer, and Android
+granted the fast track, so it wasn't attached then either. The 423.1 ms run came after I re-attached
+it at 17:27.
+
+With the equalizer attached, the logs match a December 24 capture of the same game exactly.
+WatermelonDS (through Oboe) requests low latency, and Android strips it:
+
+```
+AudioFlinger: createTrack_l(): mismatch between requested flags (00000104) and output flags (00000006)
+AudioStreamTrack: open() flags changed from 0x00000104 to 0x00000000
+AudioStreamTrack: open() perfMode changed from 12 to 10
+```
+
+Without the equalizer, the same request keeps the fast flag (`flags changed from 0x00000104 to
+0x00000004`). DroidDeck (Hades II menu) also got a fast track, and the switcher picked Gaming Mode.
+
+To reproduce, restart AYN's settings app with `adb shell am crash com.odin.settings`. It's a
+persistent app, so Android restarts it, and AudioFlinger logs
+`createEffect ... priority -1, sessionId 0` as the equalizer attaches.
+
+### Odin 2 Portal comparison
+
+The Portal's Bluetooth and audio files match the Thor's (395 of 397 files), although its kernel and
+firmware builds differ. With the same
+earbuds on Auto-adjust, it behaved like the Thor does without the equalizer:
+
+| Test app | Odin 2 Portal | Thor, equalizer attached | Thor, no equalizer |
+|---|---|---|---|
+| Normal track | 520.8 ms | 520.7 ms | 520.7 ms |
+| Low-latency request | 117.8 ms | 423.1 ms | 105.8 ms |
+
+### What Gaming Mode does and doesn't fix
+
+The Gaming Mode override fixes the codec delay for every app: 521 ms → 241 ms on a normal track. It
+can't restore the fast track, so apps that ask for low latency still lose about 135 ms while the
+equalizer is attached. With Gaming Mode on and no equalizer, the test app measured 105.5 ms.
+
+### Still open
+
+- **Unknown.** The equalizer was missing for part of the day. AYN's settings app was running and the
+  Thor hadn't rebooted. Without it, the Thor behaved exactly like the Portal.
+- **Inferred.** The switcher seems to remember apps that used Gaming Mode before. After WatermelonDS
+  had a fast track once, the switcher kept picking Gaming Mode for it even after the fast track was
+  refused. On December 24, with no such history, it picked High Quality.
+- There's no user fix short of root. Restarting AYN's settings app re-attaches the equalizer.
 
 ## Fix
 
@@ -118,13 +201,17 @@ sound. Run `adb shell dumpsys activity service com.qualcomm.qtil.aptxals/.aptxal
 **Expected:** A gaming handheld uses Gaming Mode for games.
 
 **Suggested fixes, in priority order:**
-1. In `aptxalsAudioMonitor.checkFocusedProcess`, match audio by UID, covering every process of the app
+1. **AYN:** in `com.odin.settings`, don't attach `new Equalizer(-1, 0)` while the equalizer is off,
+   and don't attach it to session 0 at all. Attach effects per app session instead. The global
+   equalizer blocks every fast track on the Thor (see
+   [AYN's equalizer blocks the fast path](#ayns-equalizer-blocks-the-fast-path)).
+2. In `aptxalsAudioMonitor.checkFocusedProcess`, match audio by UID, covering every process of the app
    (including native children), not just the first process found.
-2. Honour the user's global and per-app setting even when the app is briefly silent.
-3. Default to Gaming Mode, or ship a per-app list, for the emulators and streaming apps the Thor is
+3. Honour the user's global and per-app setting even when the app is briefly silent.
+4. Default to Gaming Mode, or ship a per-app list, for the emulators and streaming apps the Thor is
    sold for. Treat `android:appCategory="game"` as a Gaming signal.
-4. Add a Settings entry for the aptX screen, which already exists.
-5. Optionally, implement `setLatencyMode` in the Bluetooth audio driver.
+5. Add a Settings entry for the aptX screen, which already exists.
+6. Optionally, implement `setLatencyMode` in the Bluetooth audio driver.
 
 ## Ruled out
 
@@ -134,7 +221,11 @@ sound. Run `adb shell dumpsys activity service com.qualcomm.qtil.aptxals/.aptxal
 
 ## Open questions
 
-- Why the Odin 2 Portal feels faster, even with non-aptX headphones. One hypothesis (inferred) is that
-  the Thor's Bluetooth output reports high latency for every codec, which inflates app buffers.
-- How LE Audio headphones such as the Sony WH-1000XM6 perform on the Thor.
+- **Answered December 31:** why the Odin 2 Portal feels faster. With aptX Adaptive, it's AYN's
+  equalizer (above). With a Sony WH-1000XM6, the Thor had connected over LE Audio and the Portal over
+  classic Bluetooth. On the same connection type, both measured the same.
+- **Answered December 31:** LE Audio with the WH-1000XM6. On both devices, it measured about 280 ms
+  on a normal track and about 142 ms on a low-latency track, roughly 110 ms faster than the best
+  classic codec. But the headphones play about 0.8% slow and skip about 60 ms of audio every 8.4
+  seconds, on the Thor and the Portal alike.
 - How Bluetooth controllers behave with Gaming Mode always on.

@@ -137,12 +137,16 @@ equalizer is attached. With Gaming Mode on and no equalizer, the test app measur
 
 ### Still open
 
-- **Unknown.** The equalizer was missing for part of the day. AYN's settings app was running and the
-  Thor hadn't rebooted. Without it, the Thor behaved exactly like the Portal.
+- **Confirmed.** The equalizer was missing for part of the day because the audio server had crashed
+  and restarted the evening before (`TimeCheck timeout for IAudioFlinger::getParameters`, during
+  Bluetooth profile testing). The restart wiped all audio effects. AYN's settings app creates the
+  equalizer only once, when it starts, so it didn't come back until the app restarted. Without it,
+  the Thor behaved exactly like the Portal.
 - **Inferred.** The switcher seems to remember apps that used Gaming Mode before. After WatermelonDS
   had a fast track once, the switcher kept picking Gaming Mode for it even after the fast track was
   refused. On December 24, with no such history, it picked High Quality.
-- There's no user fix short of root. Restarting AYN's settings app re-attaches the equalizer.
+- There's no safe user fix. Removing the equalizer takes an audio server restart, which needs root.
+  Restarting AYN's settings app or rebooting re-attaches it.
 
 ## Fix
 
